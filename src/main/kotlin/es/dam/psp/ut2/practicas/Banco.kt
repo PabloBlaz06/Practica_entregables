@@ -1,5 +1,6 @@
 package es.dam.psp.ut2.practicas
 
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
 import kotlin.random.Random
 import kotlin.time.measureTime
@@ -18,22 +19,62 @@ import kotlin.time.measureTime
  * Sigue los apartados del enunciado: este código tiene un defecto de concurrencia a propósito.
  */
 
-// TODO d: añade a cada cuenta su propio ReentrantLock (val lock = ReentrantLock()).
-class Cuenta(val id: Int, var saldo: Long)
+class Cuenta(val id: Int, var saldo: Long) {
+    val lock = ReentrantLock()
+}
 
 class Banco(nCuentas: Int, saldoInicial: Long) {
     val cuentas = List(nCuentas) { Cuenta(it, saldoInicial) }
 
-    /**
-     * Mueve [cantidad] de [origen] a [destino] si hay saldo suficiente. SIN PROTEGER.
-     * TODO b: versión que bloquea origen y dentro destino (synchronized anidados).
-     * TODO c: versión que bloquea siempre primero la cuenta de menor id.
-     * TODO d: versión con lock() del origen y tryLock() del destino; si falla, suelta y reintenta.
-     */
-    fun transferir(origen: Cuenta, destino: Cuenta, cantidad: Long) {
+    private fun moverSaldo(origen: Cuenta, destino: Cuenta, cantidad: Long) {
         if (origen.saldo >= cantidad) {
             origen.saldo -= cantidad
             destino.saldo += cantidad
+        }
+    }
+
+    /** Apartado a: sin protección (presenta condición de carrera). */
+    fun transferirSinProteger(origen: Cuenta, destino: Cuenta, cantidad: Long) {
+        moverSaldo(origen, destino, cantidad)
+    }
+
+    /** Apartado b: bloquea primero origen y luego destino (puede producir interbloqueo). */
+    fun transferirConInterbloqueo(origen: Cuenta, destino: Cuenta, cantidad: Long) {
+        synchronized(origen) {
+            synchronized(destino) {
+                moverSaldo(origen, destino, cantidad)
+            }
+        }
+    }
+
+    /** Apartado c: bloquea siempre primero la cuenta de menor id para romper el ciclo. */
+    fun transferirOrdenFijo(origen: Cuenta, destino: Cuenta, cantidad: Long) {
+        val primero = if (origen.id < destino.id) origen else destino
+        val segundo = if (origen.id < destino.id) destino else origen
+        synchronized(primero) {
+            synchronized(segundo) {
+                moverSaldo(origen, destino, cantidad)
+            }
+        }
+    }
+
+    /** Apartado d: lock() en origen y tryLock() en destino; si falla, suelta y reintenta. */
+    fun transferirTryLock(origen: Cuenta, destino: Cuenta, cantidad: Long) {
+        while (true) {
+            origen.lock.lock()
+            try {
+                if (destino.lock.tryLock()) {
+                    try {
+                        moverSaldo(origen, destino, cantidad)
+                        return
+                    } finally {
+                        destino.lock.unlock()
+                    }
+                }
+            } finally {
+                origen.lock.unlock()
+            }
+            Thread.onSpinWait()
         }
     }
 
@@ -43,24 +84,41 @@ class Banco(nCuentas: Int, saldoInicial: Long) {
 const val HILOS_BANCO = 8
 const val OPERACIONES = 200_000
 
-fun main() {
-    // TODO a: ejecuta tres veces esta versión sin proteger y anota el total final.
+private fun ejecutarPrueba(nombre: String, transferir: (Banco, Cuenta, Cuenta, Long) -> Unit) {
     val banco = Banco(10, 1000)
+    println("=== $nombre ===")
     println("Total inicial: ${banco.total()} €")
 
     val tiempo = measureTime {
         List(HILOS_BANCO) {
-            thread {
+            thread(name = "banco-$it") {
                 repeat(OPERACIONES) {
                     val o = banco.cuentas.random()
                     var d = banco.cuentas.random()
                     while (d === o) d = banco.cuentas.random()   // origen y destino distintos
-                    banco.transferir(o, d, Random.nextLong(1, 50))
+                    transferir(banco, o, d, Random.nextLong(1, 50))
                 }
             }
         }.forEach { it.join() }
     }
 
-    // TODO e: mide así el tiempo de cada versión que termina y compáralos en una tabla.
-    println("Total final:   ${banco.total()} €   (tiempo: $tiempo)")
+    println("Total final:   ${banco.total()} €   (tiempo: $tiempo)\n")
+}
+
+fun main(args: Array<String>) {
+    when (args.firstOrNull()?.lowercase()) {
+        "a", "sin-proteger" ->
+            ejecutarPrueba("Apartado a - Sin proteger") { b, o, d, c -> b.transferirSinProteger(o, d, c) }
+        "b", "interbloqueo", "deadlock" ->
+            ejecutarPrueba("Apartado b - Con interbloqueo") { b, o, d, c -> b.transferirConInterbloqueo(o, d, c) }
+        "c", "orden", "orden-fijo" ->
+            ejecutarPrueba("Apartado c - Orden fijo por id") { b, o, d, c -> b.transferirOrdenFijo(o, d, c) }
+        "d", "trylock" ->
+            ejecutarPrueba("Apartado d - ReentrantLock con tryLock") { b, o, d, c -> b.transferirTryLock(o, d, c) }
+        else -> {
+            ejecutarPrueba("Apartado a - Sin proteger") { b, o, d, c -> b.transferirSinProteger(o, d, c) }
+            ejecutarPrueba("Apartado c - Orden fijo por id") { b, o, d, c -> b.transferirOrdenFijo(o, d, c) }
+            ejecutarPrueba("Apartado d - ReentrantLock con tryLock") { b, o, d, c -> b.transferirTryLock(o, d, c) }
+        }
+    }
 }
