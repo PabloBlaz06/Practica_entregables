@@ -1,6 +1,8 @@
 package es.dam.psp.ut2.practicas
 
+import java.util.concurrent.ArrayBlockingQueue
 import kotlin.concurrent.thread
+import kotlin.time.measureTime
 
 /**
  * Práctica 3 · La panadería (productor-consumidor). Código de partida: completa los TODO
@@ -23,26 +25,38 @@ interface Mostrador {
     fun sacar(): Barra
 }
 
-/** TODO a: implementación con synchronized + wait() / notifyAll() sobre una ArrayDeque. */
+/** Implementación con synchronized + wait() / notifyAll() sobre una ArrayDeque. */
 class MostradorMonitor(private val capacidad: Int) : Mostrador {
-    override fun poner(barra: Barra) {
-        TODO("Práctica 3.a")
+    private val cola = ArrayDeque<Barra>()
+    private val monitor = Object()
+
+    override fun poner(barra: Barra) = synchronized(monitor) {
+        while (cola.size >= capacidad) {
+            monitor.wait()
+        }
+        cola.addLast(barra)
+        monitor.notifyAll()
     }
 
-    override fun sacar(): Barra {
-        TODO("Práctica 3.a")
+    override fun sacar(): Barra = synchronized(monitor) {
+        while (cola.isEmpty()) {
+            monitor.wait()
+        }
+        val barra = cola.removeFirst()
+        monitor.notifyAll()
+        barra
     }
 }
 
-/** TODO b: la misma clase usando una ArrayBlockingQueue (sin synchronized ni wait). */
+/** Implementación usando una ArrayBlockingQueue (sin synchronized ni wait). */
 class MostradorCola(capacidad: Int) : Mostrador {
+    private val cola = ArrayBlockingQueue<Barra>(capacidad)
+
     override fun poner(barra: Barra) {
-        TODO("Práctica 3.b")
+        cola.put(barra)
     }
 
-    override fun sacar(): Barra {
-        TODO("Práctica 3.b")
-    }
+    override fun sacar(): Barra = cola.take()
 }
 
 const val BARRAS_POR_HORNO = 12
@@ -53,24 +67,36 @@ const val CLIENTES = 3
 val CERRADO = Barra("-", -1)
 
 fun simular(mostrador: Mostrador) {
-    val hornos = List(HORNOS) { h ->
-        thread(name = "horno-$h") {
-            for (n in 1..BARRAS_POR_HORNO) {
-                Thread.sleep(40)
-                mostrador.poner(Barra("horno-$h", n))
+    val compradasPorCliente = IntArray(CLIENTES)
+    val tiempo = measureTime {
+        val hornos = List(HORNOS) { h ->
+            thread(name = "horno-$h") {
+                for (n in 1..BARRAS_POR_HORNO) {
+                    Thread.sleep(40)
+                    mostrador.poner(Barra("horno-$h", n))
+                }
             }
         }
-    }
-    val clientes = List(CLIENTES) { c ->
-        thread(name = "cliente-$c") {
-            var compradas = 0
-            // TODO c: sacar barras hasta recibir CERRADO; contar las compradas y dormir 100 ms por barra.
-            println("cliente-$c ha comprado $compradas barras")
+        val clientes = List(CLIENTES) { c ->
+            thread(name = "cliente-$c") {
+                var compradas = 0
+                while (true) {
+                    val barra = mostrador.sacar()
+                    if (barra == CERRADO) break
+                    compradas++
+                    Thread.sleep(100)
+                }
+                compradasPorCliente[c] = compradas
+                println("cliente-$c ha comprado $compradas barras")
+            }
         }
+        hornos.forEach { it.join() }
+        repeat(CLIENTES) {
+            mostrador.poner(CERRADO)
+        }
+        clientes.forEach { it.join() }
     }
-    hornos.forEach { it.join() }
-    // TODO d: cuando los hornos terminan, poner una barra CERRADO por cada cliente.
-    clientes.forEach { it.join() }
+    println("Total vendido: ${compradasPorCliente.sum()} barras (tiempo: $tiempo)")
 }
 
 fun main() {
